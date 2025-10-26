@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AWS 初學者課程：公有-私有兩層式架構部署 (Rocky Linux 9 - VI Edition)</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            line-height: 1.6;
+            margin: 0;
+            padding: 20px;
+            background-color: #f4f4f9;
+            color: #333;
+        }
+        .container {
+            max-width: 1000px;
+            margin: auto;
+            background: #fff;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        }
+        h1, h2, h3 {
+            color: #0073e6;
+            border-bottom: 2px solid #e0e0e0;
+            padding-bottom: 10px;
+            margin-top: 25px;
+        }
+        h1 {
+            border-bottom: 3px solid #0073e6;
+            text-align: center;
+        }
+        h2 {
+            color: #333;
+            background-color: #e6f7ff;
+            padding: 10px;
+            border-radius: 5px;
+        }
+        pre {
+            background-color: #333;
+            color: #f8f8f2;
+            padding: 15px;
+            border-radius: 5px;
+            overflow-x: auto;
+            font-size: 0.9em;
+        }
+        code {
+            font-family: 'Consolas', 'Monaco', monospace;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }
+        th, td {
+            border: 1px solid #ddd;
+            padding: 12px;
+            text-align: left;
+        }
+        th {
+            background-color: #0073e6;
+            color: white;
+        }
+        .note {
+            background-color: #fff3cd;
+            color: #856404;
+            padding: 15px;
+            border-left: 5px solid #ffeeba;
+            margin: 20px 0;
+            border-radius: 4px;
+        }
+        .step {
+            counter-increment: step-counter;
+            margin-top: 30px;
+        }
+        .step h3::before {
+            content: "步驟 " counter(step-counter) "：";
+            color: #d9534f;
+            font-weight: bold;
+            margin-right: 8px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>AWS 初學者課程：公有-私有兩層式架構部署 (Rocky Linux 9)</h1>
+
+        <p>本教材指導您如何部署一個標準的兩層式 Web 應用程式架構：Web 伺服器位於公有網路，資料庫伺服器位於私有網路。所有主機皆使用 Rocky Linux 9 AMI。</p>
+
+        <h2>課程目標</h2>
+        <ul>
+            <li>使用 ProxyCommand (SSH 跳板) 從本地電腦連線到私有網路的 EC2 主機。</li>
+            <li>在公有 Web 主機上安裝 Apache (httpd) 和 PHP 服務。</li>
+            <li>在私有 DB 主機上安裝 MariaDB 服務，並配置測試資料。</li>
+            <li>配置應用程式連線，並在瀏覽器中顯示從私有資料庫讀取的結果。</li>
+        </ul>
+
+        <h2>準備資訊 (假設已完成)</h2>
+        <div class="note">
+            <strong>前提：</strong> VPC、公有/私有子網路、IGW、路由表、安全群組 (SG) 和兩台 EC2 主機 (T1/T2) 均已建立並配置完成。
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>主機名稱</th>
+                    <th>Rocky 9 預設使用者</th>
+                    <th>IP 地址類型</th>
+                    <th>範例 IP 地址</th>
+                    <th>金鑰路徑</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Web-Server-T1</strong> (公有)</td>
+                    <td><code>rocky</code></td>
+                    <td>公有 IP</td>
+                    <td><code>&lt;T1_Public_IP&gt;</code> (例如：<code>18.206.228.182</code>)</td>
+                    <td><code>C:\Users\user\desktop\.ssh\aws_class.pem</code></td>
+                </tr>
+                <tr>
+                    <td><strong>DB-Server-T2</strong> (私有)</td>
+                    <td><code>rocky</code></td>
+                    <td>私有 IP</td>
+                    <td><code>&lt;T2_Private_IP&gt;</code> (例如：<code>10.1.100.12</code>)</td>
+                    <td><code>C:\Users\user\desktop\.ssh\aws_class.pem</code></td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div class="step">
+            <h3>登入 Web 伺服器 (T1) 並安裝服務</h3>
+            <p>從您的本地電腦開始操作。</p>
+
+            <h4>1. 連線到 Web-Server-T1 (公有主機)：</h4>
+            <p>在您的本地終端機中，執行連線 (請替換為您的實際 IP 和金鑰路徑)：</p>
+            <pre><code>ssh -i C:\Users\user\desktop\.ssh\aws_class.pem rocky@&lt;T1_Public_IP&gt;</code></pre>
+
+            <h4>2. 安裝 Apache (httpd) 和 PHP (在 T1 主機內執行)：</h4>
+            <pre><code># 執行系統更新
+sudo dnf update -y
+    
+# 安裝 Apache (httpd)、PHP 及其 MySQL 驅動程式
+sudo dnf install httpd php php-mysqlnd -y
+    
+# 啟動並啟用 httpd 服務
+sudo systemctl start httpd
+sudo systemctl enable httpd
+    
+# 設定 SELinux (重要！允許 Web 服務進行網路連線)
+sudo setsebool -P httpd_can_network_connect 1 
+</code></pre>
+
+            <h4>3. 建立測試頁面 (使用 VI)：</h4>
+            <p>執行指令後，請依序執行 <code>i</code> (插入)、貼上內容、<code>Esc</code> (退出插入)、<code>:wq</code> (寫入並退出)。</p>
+            <pre><code>sudo vi /var/www/html/index.html</code></pre>
+            <p>請在 vi 中輸入以下內容：</p>
+            <pre><code>&lt;h1&gt;Web Server T1 (Rocky 9) is UP!&lt;/h1&gt;</code></pre>
+            
+            <h4>4. 測試 Web 服務：</h4>
+            <p>在您的<strong>本地瀏覽器</strong>中，輸入 http://&lt;T1的公有ip&gt;。應看到 <code>Web Server T1 (Rocky 9) is UP!</code> 的訊息。完成後輸入 <code>exit</code> 暫時登出 T1 主機。</p>
+        </div>
+
+        <div class="step">
+            <h3>使用 ProxyCommand 登入資料庫伺服器 (T2)</h3>
+            <p><strong>ProxyCommand</strong> 讓您可以透過 Web 主機 (T1) 建立連線隧道，直接從本地電腦連線到私有主機 (T2)。</p>
+
+            <h4>1. 連線到 DB-Server-T2 (私有主機)：</h4>
+            <p>在您的本地電腦終端機中，執行以下單行指令。<strong>請將範例中的 IP 和金鑰路徑替換為您的實際值：</strong></p>
+            <pre><code>ssh -i C:\Users\user\desktop\.ssh\aws_class.pem -o ProxyCommand="ssh -i C:\Users\user\desktop\.ssh\aws_class.pem -W %h:%p rocky@&lt;T1_Public_IP&gt;" rocky@&lt;T2_Private_IP&gt;</code></pre>
+            <p>如果成功，您將直接連線到 T2 伺服器。</p>
+        </div>
+
+        <div class="step">
+            <h3>安裝 MariaDB 服務並配置資料 (在 T2 主機內執行)</h3>
+
+            <h4>1. 安裝 MariaDB 服務 (在 T2 終端機中執行)：</h4>
+            <pre><code># 在 T2 終端機中執行
+sudo dnf install mariadb-server -y
+    
+# 啟動並啟用 MariaDB 服務
+sudo systemctl start mariadb
+sudo systemctl enable mariadb
+    
+# 執行安全初始化
+    === 根據您的要求，此步驟暫時跳過，但強烈建議在正式環境執行 ===
+sudo mysql_secure_installation</code></pre>
+            
+            <h4>2. 設定資料庫使用者並插入測試資料：</h4>
+            <p>建立一個專門給 Web 主機連線的資料庫和使用者。請將 <code>10.1.100.%</code> 替換為您的公有子網路 CIDR 範圍。</p>
+            <pre><code>sudo mysql -u root -p
+        
+# (輸入密碼)
+#建立資料庫並指定編碼方式
+CREATE DATABASE webappdb CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+        
+# 建立使用者並限制來源為 Web 伺服器所在的子網路
+CREATE USER 'webuser'@'10.1.100.%' IDENTIFIED BY 'your_strong_password'; 
+        
+GRANT ALL PRIVILEGES ON webappdb.* TO 'webuser'@'10.1.100.%';
+
+-- 建立測試表格 (products)
+USE webappdb;
+CREATE TABLE products (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    price DECIMAL(10, 2) NOT NULL
+);
+
+-- 插入測試資料
+INSERT INTO products (name, price) VALUES
+('AWS 教材範例主機', 99.99),
+('Rocky 9 伺服器', 49.50),
+('MariaDB 資料庫服務', 120.00);
+        
+FLUSH PRIVILEGES;
+        
+EXIT;</code></pre>
+            <p>完成後輸入 <code>exit</code> 退出 T2，回到您的本地電腦。</p>
+        </div>
+
+        <div class="step">
+            <h3>最終連線測試 (Web to DB 並顯示結果)</h3>
+
+            <h4>1. 重新登入 Web-Server-T1 (T1 主機)：</h4>
+            <p>使用步驟 1 的指令再次登入 T1。</p>
+
+            <h4>2. 測試 T1 連線到 T2 (T1 作為客戶端)：</h4>
+            <p>使用 T2 的**私有 IP** 進行連線，確認能成功登入資料庫。</p>
+            <pre><code># 在 T1 終端機中執行
+mysql -h &lt;T2_Private_IP&gt; -u webuser -p webappdb</code></pre>
+            <p>如果成功，你會看到 MariaDB 的提示符號。輸入 <code>exit;</code> 離開。</p>
+
+            <h4>3. PHP 測試頁面 (使用 VI，顯示資料)：</h4>
+            <p>在 T1 建立一個 PHP 測試檔案 <code>/var/www/html/db_test.php</code>：</p>
+            <pre><code>sudo vi /var/www/html/db_test.php</code></pre>
+            <p>請在 vi 中貼入以下 PHP 代碼 (請替換 <code>&lt;T2_Private_IP&gt;</code> 和密碼)：</p>
+            <pre><code>&lt;?php
+$servername = "&lt;T2_Private_IP&gt;"; // 資料庫私有 IP
+$username = "webuser";
+$password = "your_strong_password";
+$dbname = "webappdb";
+
+// 建立連線
+$conn = new mysqli($servername, $username, $password, $dbname);
+
+// 檢查連線
+if ($conn->connect_error) {
+    die("&lt;h1&gt;連線失敗 (Connection failed):&lt;/h1&gt;" . $conn->connect_error . "&lt;p&gt;請檢查 T2 的 MariaDB 服務、使用者權限及安全群組規則。&lt;/p&gt;");
+}
+// ✅ 設定 UTF8 字元集
+mysqli_set_charset($conn, "utf8mb4");
+echo "&lt;h1&gt;Web T1 (Rocky 9) 成功連線到 DB T2 (MariaDB)&lt;/h1&gt;";
+echo "&lt;h2&gt;已成功從私有資料庫讀取資料：&lt;/h2&gt;";
+
+// 執行查詢
+$sql = "SELECT id, name, price FROM products";
+$result = $conn-&gt;query($sql);
+
+if ($result-&gt;num_rows &gt; 0) {
+    // 輸出資料
+    echo "&lt;table border='1' style='width:50%; text-align: left;'&gt;";
+    echo "&lt;tr&gt;&lt;th&gt;ID&lt;/th&gt;&lt;th&gt;產品名稱&lt;/th&gt;&lt;th&gt;價格&lt;/th&gt;&lt;/tr&gt;";
+    while($row = $result-&gt;fetch_assoc()) {
+        echo "&lt;tr&gt;&lt;td&gt;" . $row["id"]. "&lt;/td&gt;&lt;td&gt;" . $row["name"]. "&lt;/td&gt;&lt;td&gt;$" . $row["price"]. "&lt;/td&gt;&lt;/tr&gt;";
+    }
+    echo "&lt;/table&gt;";
+} else {
+    echo "&lt;p&gt;資料庫中沒有找到資料。&lt;/p&gt;";
+}
+
+$conn-&gt;close();
+?&gt;"
+</code></pre>
+            <p>在 vi 中輸入 <code>:wq</code> 儲存並退出。</p>
+        </div>
+
+        <h2>最終測試結果呈現</h2>
+        <p>在您的<strong>本地瀏覽器</strong>中，輸入 T1 的公有 IP，然後加上 <code>/db_test.php</code> (例如 <code>http://&lt;T1_Public_IP&gt;/db_test.php</code>)：</p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>預期成功結果</th>
+                    <th>網頁顯示內容</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>**連線成功並顯示資料**</td>
+                    <td>
+                        <p><strong>Web T1 (Rocky 9) 成功連線到 DB T2 (MariaDB)</strong></p>
+                        <p><strong>已成功從私有資料庫讀取資料：</strong></p>
+                        <p>表格 (包含 ID, 產品名稱, 價格) 將顯示您插入的三筆測試資料。</p>
+                    </td>
+                </tr>
+                <tr>
+                    <td>連線失敗</td>
+                    <td><code>連線失敗 (Connection failed):</code> 後面會帶有錯誤訊息，指示連線被拒或超時。</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p style="text-align: center; margin-top: 30px; color: #555;">&copy; AWS 初學者課程教材 - 兩層式架構部署</p>
+    </div>
+</body>
+</html>
